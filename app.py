@@ -124,6 +124,94 @@ def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
     return df, meta
 
 
+def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
+    # 1. Fetch official HKJC HTML racecard (works without GraphQL whitelisting)
+    slash_date = race_date.replace("-", "/")
+    card_url = (
+        "https://" + f"https://hkjc.com{slash_date}&Racecourse={venue}&RaceNo={race_no}"
+    )
+    headers = {"User-Agent": "Mozilla/5.0"}
+    html_res = requests.get(card_url, headers=headers, timeout=15)
+    html_res.raise_for_status()
+
+    tables = pd.read_html(html_res.text)
+    card_df = None
+    for tbl in tables:
+        cols = [str(c).strip() for c in tbl.columns]
+        if any("Horse No" in c for c in cols) and any("Jockey" in c for c in cols):
+            card_df = tbl.copy()
+            card_df.columns = cols
+            break
+
+    if card_df is None or card_df.empty:
+        return None, f"No HKJC racecard published for {venue} R{race_no} on {race_date} (HKJC races Wednesdays & Sundays)."
+
+    # 2. Try fetching live WIN/PLA pool odds from HKJC GraphQL (best-effort)
+    win_map, pla_map = {}, {}
+    try:
+        payload = {
+            "operationName": "racing",
+            "variables": {"date": race_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA"]},
+            "query": HKJC_QUERY,
+        }
+        gql_headers = {
+            "Content-Type": "application/json",
+            "Origin": "https://" + "bet.hkjc.com",
+            "Referer": "https://" + "bet.hkjc.com/",
+            "User-Agent": "Mozilla/5.0",
+        }
+        g_res = requests.post(HKJC_GRAPHQL_URL, json=payload, headers=gql_headers, timeout=10)
+        if g_res.ok:
+            meetings = g_res.json().get("data", {}).get("raceMeetings", [])
+            if meetings:
+                pools = {p["oddsType"]: p["oddsNodes"] for p in meetings[0].get("pmPools", [])}
+                win_map = {str(n["combString"]): n for n in pools.get("WIN", [])}
+                pla_map = {str(n["combString"]): n["oddsValue"] for n in pools.get("PLA", [])}
+    except Exception:
+        pass
+
+    rows = []
+    for _, r in card_df.iterrows():
+        no_str = str(r.get("Horse No.", "")).strip()
+        if not no_str.isdigit():
+            continue
+        horse_name = str(r.get("Horse", "-")).strip()
+        wgt = str(r.get("Wt.", "-")).strip()
+        jockey = str(r.get("Jockey", "-")).strip()
+        draw = str(r.get("Draw", "-")).strip()
+        trainer = str(r.get("Trainer", "-")).strip()
+        rtg = str(r.get("Rtg.", "-")).strip()
+        form = str(r.get("Last 6 Runs", "-")).strip()
+
+        scratched = "SCR" in horse_name.upper() or "WITHDRAWN" in horse_name.upper()
+        win_node = win_map.get(no_str, {})
+        raw_win = win_node.get("oddsValue")
+        win_num = None if scratched else parse_float(raw_win)
+        win_val = "SCR" if scratched else (str(raw_win) if raw_win is not None else "-")
+        pla_val = "SCR" if scratched else str(pla_map.get(no_str, "-"))
+        fav_flag = "🔥" if win_node.get("hotFavourite") and not scratched else ""
+
+        rows.append({
+            "No": int(no_str),
+            "Draw": draw,
+            "Horse": f"{horse_name} (Rtg {rtg}) {fav_flag}".strip(),
+            "WIN": win_val,
+            "WIN_NUM": win_num,
+            "PLA": pla_val,
+            "Wgt": wgt,
+            "Jockey": f"{jockey} [{form}]",
+            "Trainer": trainer,
+            "Scratched": scratched,
+        })
+
+    if not rows:
+        return None, f"Could not parse runners for {venue} R{race_no} on {race_date}."
+
+    df = pd.DataFrame(rows).sort_values("No").reset_index(drop=True)
+    meta = f"{venue} R{race_no} — HKJC Racecard ({race_date})"
+    return df, meta
+
+
 
 def parse_float(val):
     try:
