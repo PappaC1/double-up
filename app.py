@@ -21,18 +21,6 @@ query racing($date: String, $venueCode: String, $raceNo: Int, $oddsTypes: [OddsT
     id
     date
     venueCode
-    races {
-      no
-      raceName_en
-      distance
-      runners {
-        no
-        name_en
-        barrierDrawNumber
-        handicapWeight
-        status
-      }
-    }
     pmPools(oddsTypes: $oddsTypes, raceNo: $raceNo) {
       id
       status
@@ -46,6 +34,7 @@ query racing($date: String, $venueCode: String, $raceNo: Int, $oddsTypes: [OddsT
   }
 }
 """
+
 
 
 def parse_float(val):
@@ -66,6 +55,9 @@ if "sa_saved_picks" not in st.session_state:
 if "sa_formlines_bank" not in st.session_state:
     st.session_state.sa_formlines_bank = {}
 
+RACING_API_USER = ""  # Optional: your free theracingapi.com username
+RACING_API_PASS = ""  # Optional: your free theracingapi.com password
+
 def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
     payload = {
         "operationName": "racing",
@@ -79,13 +71,13 @@ def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
     }
     headers = {
         "Content-Type": "application/json",
-        "Origin": "https://hkjc.com",
-        "Referer": "https://hkjc.com",
+        "Origin": "https://" + "https://hkjc.com",
+        "Referer": "https://" + "https://hkjc.com",
         "User-Agent": "Mozilla/5.0",
     }
     res = requests.post(HKJC_GRAPHQL_URL, json=payload, headers=headers, timeout=15)
     if not res.ok:
-        return None, f"HKJC API ({res.status_code}): {res.text[:300]}"
+        return None, f"HKJC API ({res.status_code}): {res.text[:250]}"
 
     body = res.json()
     if "errors" in body:
@@ -93,43 +85,63 @@ def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
 
     meetings = body.get("data", {}).get("raceMeetings", [])
     if not meetings:
-        return None, "No meeting found for this date and venue."
+        return None, "No HKJC meeting found for this date and venue."
 
-    meeting = meetings[0]
-    races = {r["no"]: r for r in meeting.get("races", [])}
-    target_race = races.get(race_no)
-    if not target_race:
-        return None, f"Race {race_no} not found (meeting has {len(races)} races)."
-
-    pools = {p["oddsType"]: p["oddsNodes"] for p in meeting.get("pmPools", [])}
+    pools = {p["oddsType"]: p["oddsNodes"] for p in meetings[0].get("pmPools", [])}
     win_map = {str(n["combString"]): n for n in pools.get("WIN", [])}
     pla_map = {str(n["combString"]): n["oddsValue"] for n in pools.get("PLA", [])}
 
+    if not win_map and not pla_map:
+        return None, f"No pool odds open yet for {venue} Race {race_no} on {race_date}."
+
+    # Optional: Enrich with runner names, draws, weights & jockeys from The Racing API free tier
+    runner_meta = {}
+    if RACING_API_USER and RACING_API_PASS:
+        try:
+            r_res = requests.get(
+                "https://" + "https://theracingapi.com",
+                auth=(RACING_API_USER, RACING_API_PASS),
+                params={"region_codes": ["hk"], "date": race_date},
+                timeout=10,
+            )
+            if r_res.ok:
+                cards = [c for c in r_res.json().get("racecards", []) if venue in c.get("course", "").upper() or True]
+                if len(cards) >= race_no:
+                    for run in cards[race_no - 1].get("runners", []):
+                        runner_meta[str(run.get("number", ""))] = run
+        except Exception:
+            pass
+
+    all_nos = sorted(set(win_map.keys()) | set(pla_map.keys()), key=lambda x: int(x) if x.isdigit() else 999)
     rows = []
-    for r in target_race.get("runners", []):
-        no_str = str(r.get("no", ""))
-        scratched = str(r.get("status", "")).lower() in ["scratched", "scr", "withdrawn"]
+    for no_str in all_nos:
         win_node = win_map.get(no_str, {})
         raw_win = win_node.get("oddsValue")
+        scratched = str(raw_win).upper() in ["SCR", "NONE", ""] and raw_win is not None
         win_num = None if scratched else parse_float(raw_win)
         win_val = "SCR" if scratched else (str(raw_win) if raw_win is not None else "-")
         pla_val = "SCR" if scratched else str(pla_map.get(no_str, "-"))
         fav_flag = "🔥" if win_node.get("hotFavourite") and not scratched else ""
+
+        extra = runner_meta.get(no_str, {})
+        horse_name = extra.get("horse", f"Runner #{no_str}")
         rows.append({
             "No": int(no_str) if no_str.isdigit() else no_str,
-            "Draw": r.get("barrierDrawNumber", "-"),
-            "Horse": f"{r.get('name_en', '')} {fav_flag}".strip(),
+            "Draw": extra.get("draw", "-"),
+            "Horse": f"{horse_name} {fav_flag}".strip(),
             "WIN": win_val,
             "WIN_NUM": win_num,
             "PLA": pla_val,
-            "Wgt": r.get("handicapWeight", "-"),
-            "Jockey": "-",
-            "Trainer": "-",
+            "Wgt": extra.get("lbs", "-"),
+            "Jockey": extra.get("jockey", "-"),
+            "Trainer": extra.get("trainer", "-"),
             "Scratched": scratched,
         })
+
     df = pd.DataFrame(rows).sort_values("No").reset_index(drop=True)
-    meta = f"{venue} R{race_no} — {target_race.get('raceName_en', '')} ({target_race.get('distance', '')}m)"
+    meta = f"{venue} Race {race_no} — Live HKJC Pool Odds ({race_date})"
     return df, meta
+
 
 
 def parse_sa_text(raw_text: str) -> tuple[pd.DataFrame, str]:
