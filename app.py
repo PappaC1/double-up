@@ -12,7 +12,8 @@ except ImportError:
 
 st.set_page_config(page_title="HKJC & SA Racecard Hub", layout="wide")
 
-HKJC_GRAPHQL_URL = "https://hkjc.com"
+HKJC_GRAPHQL_URL = "https://" + "info.cld.hkjc.com/graphql/base/"
+
 
 HKJC_QUERY = """
 query racing($date: String, $venueCode: String, $raceNo: Int, $oddsTypes: [OddsType]) {
@@ -69,12 +70,13 @@ def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
         "variables": {"date": race_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA"]},
         "query": HKJC_QUERY,
     }
-    headers = {
+        headers = {
         "Content-Type": "application/json",
-        "Origin": "https://hkjc.com",
-        "Referer": "https://hkjc.com",
+        "Origin": "https://" + "https://hkjc.com",
+        "Referer": "https://" + "https://hkjc.com",
         "User-Agent": "Mozilla/5.0",
     }
+
     res = requests.post(HKJC_GRAPHQL_URL, json=payload, headers=headers, timeout=15)
     res.raise_for_status()
     meetings = res.json().get("data", {}).get("raceMeetings", [])
