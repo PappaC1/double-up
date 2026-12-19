@@ -412,5 +412,5 @@ if st.session_state.hk_saved_picks or st.session_state.sa_saved_picks:
         master_lines.extend(st.session_state.sa_saved_picks.values())
     master_text = "\n".join(master_lines)
     st.code(master_text, language="text")
-    st.download_button(
-        "⬇️ Download Combined Daily Picks (.txt)",
+    st.download_button("⬇️ Download Combined Daily Picks (.txt)", master_text, file_name=f"Daily_Picks_{date.today().strftime('%Y-%m-%d')}.txt", use_container_width=True)
+
