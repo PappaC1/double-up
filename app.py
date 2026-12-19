@@ -70,7 +70,7 @@ def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
         "variables": {"date": race_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA"]},
         "query": HKJC_QUERY,
     }
-        headers = {
+    headers = {
         "Content-Type": "application/json",
         "Origin": "https://" + "https://hkjc.com",
         "Referer": "https://" + "https://hkjc.com",
