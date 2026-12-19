@@ -18,6 +18,7 @@ HKJC_GRAPHQL_URL = "https://" + "info.cld.hkjc.com/graphql/base/"
 HKJC_QUERY = """
 query racing($date: String, $venueCode: String, $raceNo: Int, $oddsTypes: [OddsType]) {
   raceMeetings(date: $date, venueCode: $venueCode) {
+    id
     date
     venueCode
     races {
@@ -29,12 +30,12 @@ query racing($date: String, $venueCode: String, $raceNo: Int, $oddsTypes: [OddsT
         name_en
         barrierDrawNumber
         handicapWeight
-        jockey { name_en }
-        trainer { name_en }
-        scratched
+        status
       }
     }
     pmPools(oddsTypes: $oddsTypes, raceNo: $raceNo) {
+      id
+      status
       oddsType
       oddsNodes {
         combString
@@ -45,6 +46,7 @@ query racing($date: String, $venueCode: String, $raceNo: Int, $oddsTypes: [OddsT
   }
 }
 """
+
 
 def parse_float(val):
     try:
@@ -67,19 +69,29 @@ if "sa_formlines_bank" not in st.session_state:
 def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
     payload = {
         "operationName": "racing",
-        "variables": {"date": race_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA"]},
+        "variables": {
+            "date": race_date,
+            "venueCode": venue,
+            "raceNo": race_no,
+            "oddsTypes": ["WIN", "PLA"],
+        },
         "query": HKJC_QUERY,
     }
     headers = {
         "Content-Type": "application/json",
-        "Origin": "https://" + "https://hkjc.com",
-        "Referer": "https://" + "https://hkjc.com",
+        "Origin": "https://hkjc.com",
+        "Referer": "https://hkjc.com",
         "User-Agent": "Mozilla/5.0",
     }
-
     res = requests.post(HKJC_GRAPHQL_URL, json=payload, headers=headers, timeout=15)
-    res.raise_for_status()
-    meetings = res.json().get("data", {}).get("raceMeetings", [])
+    if not res.ok:
+        return None, f"HKJC API ({res.status_code}): {res.text[:300]}"
+
+    body = res.json()
+    if "errors" in body:
+        return None, f"HKJC GraphQL Error: {body['errors'][0].get('message', body['errors'])}"
+
+    meetings = body.get("data", {}).get("raceMeetings", [])
     if not meetings:
         return None, "No meeting found for this date and venue."
 
@@ -96,7 +108,7 @@ def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
     rows = []
     for r in target_race.get("runners", []):
         no_str = str(r.get("no", ""))
-        scratched = r.get("scratched", False)
+        scratched = str(r.get("status", "")).lower() in ["scratched", "scr", "withdrawn"]
         win_node = win_map.get(no_str, {})
         raw_win = win_node.get("oddsValue")
         win_num = None if scratched else parse_float(raw_win)
@@ -111,13 +123,14 @@ def fetch_hkjc_race(race_date: str, venue: str, race_no: int):
             "WIN_NUM": win_num,
             "PLA": pla_val,
             "Wgt": r.get("handicapWeight", "-"),
-            "Jockey": (r.get("jockey") or {}).get("name_en", "-"),
-            "Trainer": (r.get("trainer") or {}).get("name_en", "-"),
+            "Jockey": "-",
+            "Trainer": "-",
             "Scratched": scratched,
         })
     df = pd.DataFrame(rows).sort_values("No").reset_index(drop=True)
     meta = f"{venue} R{race_no} — {target_race.get('raceName_en', '')} ({target_race.get('distance', '')}m)"
     return df, meta
+
 
 def parse_sa_text(raw_text: str) -> tuple[pd.DataFrame, str]:
     lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
